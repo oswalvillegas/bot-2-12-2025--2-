@@ -1,0 +1,579 @@
+const qrcode = require("qrcode-terminal");
+const { Client, LocalAuth } = require("whatsapp-web.js");
+//solisitar archivos
+const path = require("path");
+const fs = require("fs");
+const axios = require("axios"); //Precio del dolar
+
+// Rutas de archivos
+const menuPath = path.join(__dirname, "mensajes", "menu.txt");
+const pagoPath = path.join(__dirname, "mensajes", "pagos.txt");
+const planPath = path.join(__dirname, "mensajes", "planes.txt");
+const clientePath = path.join(__dirname, "backup", "clientes.csv");
+
+// Variables para almacenar contenido (se recargan dinámicamente)
+let menu = "";
+let arrayPagos = [];
+let arrayPlanes = [];
+let lineas = [];
+
+// Función para recargar todos los archivos de mensajes y clientes
+function recargarArchivos() {
+    try {
+        // Recargar menú
+        menu = fs.readFileSync(menuPath, "utf8");
+
+        // Recargar métodos de pago
+        const metodosPagos = fs.readFileSync(pagoPath, "utf8");
+        arrayPagos = metodosPagos.split(",");
+
+        // Recargar planes
+        const planes = fs.readFileSync(planPath, "utf8");
+        arrayPlanes = planes.split(",");
+
+        // Recargar clientes
+        const clientes = fs.readFileSync(clientePath, "utf8");
+        lineas = clientes.split("\n");
+
+        console.log(
+            `[${new Date().toLocaleString("es-VE")}] Archivos recargados: menu.txt, pagos.txt, planes.txt, clientes.csv`,
+        );
+    } catch (error) {
+        console.error("Error al recargar archivos:", error);
+    }
+}
+
+// Cargar archivos al iniciar
+recargarArchivos();
+
+process.on("unhandledRejection", (reason, promise) => {
+    console.error("Unhandled Rejection at:", promise);
+    console.error("Reason:", reason);
+});
+
+//funcion para precio del dolar
+var precioEnBs = 0;
+var ultimaActualizacionDolar = null;
+
+async function obtenerPrecioDolar() {
+    try {
+        const response = await axios.get(
+            "https://open.er-api.com/v6/latest/USD",
+        );
+        const precios = response.data.rates;
+        precioEnBs = precios.VES;
+        ultimaActualizacionDolar = new Date();
+        console.log(
+            `[${ultimaActualizacionDolar.toLocaleString("es-VE")}] Precio dólar actualizado: ${precioEnBs} Bs`,
+        );
+    } catch (error) {
+        console.error("Error al obtener precio del dólar:", error);
+    }
+}
+
+// Obtener precio al iniciar
+obtenerPrecioDolar();
+
+// Actualizar precio del dólar cada 24 horas (86400000 ms)
+setInterval(
+    () => {
+        console.log("Actualizando tasa del dólar...");
+        obtenerPrecioDolar();
+    },
+    24 * 60 * 60 * 1000,
+);
+
+const salir =
+    'Bot de administración desconectado. ¡Que tengas un buen día! 👋🏻\nCuando quieras volver, solo escribe "Altanet"';
+
+const authPath = path.resolve(__dirname, ".wwebjs_auth");
+console.log("Ruta de autenticación:", authPath);
+
+const client = new Client({
+    authStrategy: new LocalAuth({
+        clientId: "altanet-bot",
+        dataPath: authPath,
+    }),
+    puppeteer: {
+        executablePath:
+            "C:\\Users\\USER\\.cache\\puppeteer\\chrome\\win64-142.0.7444.175\\chrome-win64\\chrome.exe",
+        args: [
+            "--no-sandbox",
+            "--disable-setuid-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-accelerated-2d-canvas",
+            "--no-first-run",
+            "--no-zygote",
+            "--disable-gpu",
+        ],
+    },
+});
+
+// Objeto para guardar sesiones activas
+const sesionesActivas = {};
+
+client.on("qr", (qr) => {
+    qrcode.generate(qr, { small: true });
+    console.log("Escanea este código QR con WhatsApp para iniciar sesión.");
+});
+
+client.on("ready", () => {
+    console.log("El bot está listo para usar!");
+});
+
+client.on("message", async (message) => {
+    // Ignorar mensajes de estado, broadcasts y mensajes vacíos
+    if (message.from === "status@broadcast") {
+        return;
+    }
+
+    // Ignorar mensajes vacíos o que solo contienen espacios
+    if (!message.body || message.body.trim() === "") {
+        console.log(`[DEBUG] Mensaje vacío ignorado de ${message.from}`);
+        return;
+    }
+
+    const body = message.body.toLowerCase().trim();
+    const from = message.from;
+
+    console.log(
+        `[DEBUG] Mensaje recibido de ${from}: "${message.body}" | Tipo: ${message.type}`,
+    );
+
+    // Crear clave de sesión única para cada usuario (funciona en grupos y chats individuales)
+    const isGroup = from.endsWith("@g.us");
+    const sessionKey =
+        isGroup && message.author ? `${from}:${message.author}` : from;
+
+    // Inicializa la sesión si no existe
+    if (!sesionesActivas[sessionKey]) {
+        sesionesActivas[sessionKey] = {
+            activo: true,
+            mensajes: [],
+            fechaInicio: new Date(),
+            esperandoOpcion: false,
+            esperandoCedula: false,
+            nombreCliente: "",
+            razonCliente: false,
+            timeoutId: null,
+            chatId: from,
+        };
+        console.log(`Sesión iniciada para: ${sessionKey}`);
+    }
+
+    // Referencia a la sesión del usuario actual
+    const sesion = sesionesActivas[sessionKey];
+
+    // Cancelar timeout anterior si el usuario escribe algo
+    if (sesion.timeoutId) {
+        clearTimeout(sesion.timeoutId);
+        sesion.timeoutId = null;
+    }
+
+    // Guarda el mensaje en la sesión
+    sesion.mensajes.push({ mensaje: message.body, fecha: new Date() });
+
+    //===================================
+
+    // Responde si contiene saludo
+
+    if (sesion.esperandoOpcion == false) {
+        if (
+            body.includes("hola") ||
+            body.includes("buenos") ||
+            body.includes("buenas") ||
+            body.includes("altanet")
+        ) {
+            // Recargar archivos de mensajes y clientes al iniciar nuevo chat
+            recargarArchivos();
+            sesion.esperandoOpcion = "principal";
+            await message.reply(
+                `🙌¡Hola! Bienvenid@ al área administrativa de Altanet Telecom.\n${menu}`,
+            );
+            return;
+        }
+    }
+    // Solo valida la opción si está esperando una respuesta
+    if (sesion.esperandoOpcion == "principal") {
+        if (body == 1 || body == 2 || body == 3 || body == 4 || body == 5 || body == 0) {
+            // Aquí procesas la opción válida
+
+            switch (body) {
+                case "1": //saldo del cliente
+                    sesion.esperandoOpcion = "saldo";
+                    sesion.esperandoCedula = true;
+                    await message.reply(
+                        `Ingrese la cédula del propietario del contrato por favor`,
+                    );
+                    return;
+                case "2": //métodos de pagos
+                    sesion.esperandoOpcion = "metodoP";
+                    sesion.esperandoCedula = true;
+                    await message.reply(
+                        `Ingrese la cédula del propietario del contrato por favor`,
+                    );
+                    return;
+
+                case "3": //asesor de ventas
+                    sesion.esperandoOpcion = "asesor";
+                    sesion.esperandoCedula = false;
+                    await message.reply(
+                        `Por favor, ingrese su *nombre completo*:`,
+                    );
+                    return;
+                case "4": //incidentes con la red
+                    sesion.esperandoOpcion = "incidente";
+                    sesion.esperandoCedula = false;
+                    await message.reply(
+                        `Por favor, ingrese su *nombre completo*:`,
+                    );
+                    return;
+                      case "5": //REPORTAR PAGO
+                    sesion.esperandoOpcion = "reportarPago";
+                    sesion.esperandoCedula = true;
+                    await message.reply(
+                        `Ingrese la cédula del propietario del contrato por favor`,
+                    );
+                    return;
+                case "0": //salir del Bot
+                    await message.reply(salir);
+                    sesion.esperandoOpcion = false;
+                    return;
+            }
+        } else {
+            await message.reply(
+                "❗ Por favor, envía solo una de las opciones mencionadas: 1, 2, 3, 4 o 0",
+            );
+        }
+        return;
+    }
+
+    //saldo del cliente
+    //=======================================
+    if (sesion.esperandoOpcion === "saldo" && sesion.esperandoCedula) {
+        if (body === "0") {
+            //menu primcipal
+            sesion.esperandoOpcion = "principal";
+            sesion.esperandoCedula = false;
+            await message.reply(menu);
+            return;
+        }
+
+        var cedula_buscar = "";
+        var nombre_cliente = "";
+        for (let i = 1; i < lineas.length; i++) {
+            var linea = lineas[i];
+            var datos = linea.split(";");
+            var cedula_cliente = datos[6]?.trim() || "";
+
+            if (body.trim() == cedula_cliente.trim()) {
+                // Aquí puedes continuar procesando cuando la cédula coincide
+                // ...
+                nombre_cliente = datos[1]?.trim() || ""; //nombre del cliente
+                cedula_buscar = cedula_cliente;
+                console.log(cedula_buscar);
+                break; // Salir del bucle porque se encontró la cédula
+            } else {
+                // no es cliente de la compañía
+            }
+        }
+
+        if (body.trim() == cedula_buscar.trim()) {
+            sesion.esperandoCedula = false;
+            sesion.esperandoOpcion = "p";
+            await message.reply(arrayPlanes[0]);
+            console.log("Nuevo estado:", sesion.esperandoOpcion);
+            return;
+        } else {
+            var error = `❗La cédula ingresada no corresponde\na ningún cliente, ingresa una nuevamente\n*O ingrese:*\n0-Para regresar al menu principal`;
+            await message.reply(error.trim());
+        }
+    }
+
+    //plan del cliente
+    if (sesion.esperandoOpcion === "p" && sesion.esperandoCedula == false) {
+        //dar elegir los planes del cliente
+
+        if (body == 1 || body == 2 || body == 3 || body == 4 || body == 0) {
+            switch (body) {
+                case "1":
+                    var bolivares = arrayPlanes[1].trim() * precioEnBs;
+                    await message.reply(
+                        arrayPlanes[1].trim() +
+                            " Dolares\n" +
+                            bolivares.toFixed(2) +
+                            " Bolivares\n" +
+                            arrayPlanes[5].trim(),
+                    ); //plan Megas
+                    return;
+                case "2":
+                    var bolivares = arrayPlanes[2].trim() * precioEnBs;
+                    await message.reply(
+                        arrayPlanes[2].trim() +
+                            " Dolares\n" +
+                            bolivares.toFixed(2) +
+                            " Bolivares\n" +
+                            arrayPlanes[5].trim(),
+                    ); //plan Megas
+                    return;
+                case "3":
+                    var bolivares = arrayPlanes[3].trim() * precioEnBs;
+                    await message.reply(
+                        arrayPlanes[3].trim() +
+                            " Dolares\n" +
+                            bolivares.toFixed(2) +
+                            " Bolivares\n" +
+                            arrayPlanes[5].trim(),
+                    ); //Plan Premiun
+                    return;
+                case "4":
+                    var bolivares = arrayPlanes[4].trim() * precioEnBs;
+                    //Plan Platino
+                    await message.reply(
+                        arrayPlanes[4].trim() +
+                            " Dolares\n" +
+                            bolivares.toFixed(2) +
+                            " Bolivares\n" +
+                            arrayPlanes[5].trim(),
+                    );
+                    return;
+                case "0":
+                    await message.reply(menu);
+                    sesion.esperandoOpcion = "principal";
+                    return; //menu primcipal
+            }
+        } else {
+            await message.reply(
+                "❗ Por favor, envía solo una de las opciones mencionadas: 1, 2, 3, 4 o 0",
+            );
+        }
+    }
+    //===============================
+
+    //metodos de pagos - validación de cédula
+
+    if (sesion.esperandoOpcion === "metodoP" && sesion.esperandoCedula) {
+        if (body === "0") {
+            //menu principal
+            sesion.esperandoOpcion = "principal";
+            sesion.esperandoCedula = false;
+            await message.reply(menu);
+            return;
+        }
+
+        var cedula_buscar = "";
+        var nombre_cliente = "";
+        for (let i = 1; i < lineas.length; i++) {
+            var linea = lineas[i];
+            var datos = linea.split(";");
+            var cedula_cliente = datos[6]?.trim() || "";
+
+            if (body.trim() == cedula_cliente.trim()) {
+                nombre_cliente = datos[1]?.trim() || "";
+                cedula_buscar = cedula_cliente;
+                console.log(cedula_buscar);
+                break;
+            }
+        }
+
+        if (body.trim() == cedula_buscar.trim()) {
+            sesion.esperandoCedula = false;
+            sesion.nombreCliente = nombre_cliente;
+            await message.reply(arrayPagos[0]);
+            console.log("Nuevo estado:", sesion.esperandoOpcion);
+            return;
+        } else {
+            var error = `❗La cédula ingresada no corresponde\na ningún cliente, ingresa una nuevamente\n*O ingrese:*\n0-Para regresar al menu principal`;
+            await message.reply(error.trim());
+        }
+    }
+
+    //metodos de pagos - selección de método
+
+    if (
+        sesion.esperandoOpcion === "metodoP" &&
+        sesion.esperandoCedula == false
+    ) {
+        if (body == 1 || body == 2 || body == 3 || body == 4  || body == 0) {
+            switch (body) {
+                case "1":
+                    await message.reply(arrayPagos[1].trim());
+                    return; //Cuenta Zelle
+
+                case "2": //Cuenta Binance
+                    await message.reply(arrayPagos[2].trim());
+                    return;
+
+                case "3": //transferencia
+                    await message.reply(arrayPagos[3].trim());
+                    return;
+
+                case "4": //transferencia
+                    await message.reply(arrayPagos[4].trim());
+                    return;
+
+                case "0": //primcipal
+                    await message.reply(menu);
+                    sesion.esperandoOpcion = "principal";
+                    return; //menu primcipal
+            }
+        } else {
+            await message.reply(
+                "❗ Por favor, envía solo una de las opciones mencionadas: 1, 2, 3, 4 o 0",
+            );
+        }
+    }
+//==================================================
+    //asesor de ventas
+
+    if (sesion.esperandoOpcion === "asesor") {
+        if (body === "0") {
+            //menu principal
+            sesion.esperandoOpcion = "principal";
+            await message.reply(menu);
+            return;
+        }
+
+        // Guardar el nombre y pedir la razón
+        sesion.nombreCliente = body.trim();
+        sesion.esperandoOpcion = "razon";
+        await message.reply(`Razón de su solicitud:`);
+        console.log("Nombre recibido:", sesion.nombreCliente);
+        return;
+    }
+
+    //razon
+    if (sesion.esperandoOpcion === "razon") {
+        await message.reply(
+            `Gracias ${sesion.nombreCliente}, He registrado su solicitud. En breve será atendido por un asesor de ventas.`,
+        );
+
+        // Establecer estado de espera y programar mensaje de despedida en 10 minutos
+        sesion.esperandoOpcion = "esperandoAsesor";
+        const chatId = sesion.chatId;
+
+        sesion.timeoutId = setTimeout(
+            async () => {
+                try {
+                    const chat = await client.getChatById(chatId);
+                    await chat.sendMessage(
+                        `Cuando quieras volver, solo escribe "Altanet"`,
+                    );
+                    sesion.esperandoOpcion = false;
+                    sesion.timeoutId = null;
+                    console.log(
+                        `[Timeout] Sesión cerrada por inactividad: ${chatId}`,
+                    );
+                } catch (error) {
+                    console.error("Error al enviar mensaje de timeout:", error);
+                }
+            },
+            10 * 60 * 1000,
+        ); // 10 minutos
+
+        console.log(`[Timer] Temporizador de 10 min iniciado para: ${chatId}`);
+        return;
+    }
+
+    // Si está esperando al asesor y escribe algo, cancelar timeout y volver al menú
+    if (sesion.esperandoOpcion === "esperandoAsesor") {
+        if (sesion.timeoutId) {
+            clearTimeout(sesion.timeoutId);
+            sesion.timeoutId = null;
+        }
+        sesion.esperandoOpcion = false;
+        // Continuar procesando el mensaje normalmente (el usuario inicia nuevo chat)
+    }
+
+//==========================================
+    //incidentes
+
+    if (sesion.esperandoOpcion === "incidente") {
+        if (body === "0") {
+            //menu principal
+            sesion.esperandoOpcion = "principal";
+            await message.reply(menu);
+            return;
+        }
+
+        // Guardar el nombre y pedir el incidente
+        sesion.nombreCliente = body.trim();
+        sesion.esperandoOpcion = "razonR";
+        await message.reply(`¿Cuál es el incidente que desea reportar?`);
+        console.log("Nombre recibido:", sesion.nombreCliente);
+        return;
+    }
+
+    //razon de incidente
+    if (sesion.esperandoOpcion === "razonR") {
+        await message.reply(`De click al link para escribir a soporte técnico`);
+        await message.reply(
+            `https://api.whatsapp.com/send?phone=584126356538&text=${encodeURIComponent(body)}`,
+        );
+        await message.reply(`Cuando quieras volver, solo escribe "Altanet"`);
+        sesion.esperandoOpcion = false;
+        return;
+    }
+//=========================================================
+    // Reportar pagos del cliente
+      if (sesion.esperandoOpcion === "reportarPago" && sesion.esperandoCedula) {
+        if (body === "0") {
+            //menu principal
+            sesion.esperandoOpcion = "principal";
+            sesion.esperandoCedula = false;
+            await message.reply(menu);
+            return;
+        }
+
+        var cedula_buscar = "";
+        var nombre_cliente = "";
+        for (let i = 1; i < lineas.length; i++) {
+            var linea = lineas[i];
+            var datos = linea.split(";");
+            var cedula_cliente = datos[6]?.trim() || "";
+
+            if (body.trim() == cedula_cliente.trim()) {
+                nombre_cliente = datos[1]?.trim() || "";
+                cedula_buscar = cedula_cliente;
+                console.log(cedula_buscar);
+                break;
+            }
+        }
+
+        if (body.trim() == cedula_buscar.trim()) {
+            sesion.esperandoCedula = false;
+            sesion.nombreCliente = nombre_cliente;
+            await message.reply(arrayPagos[0]);
+            console.log("Nuevo estado:", sesion.esperandoOpcion);
+            return;
+        } else {
+            var error = `❗La cédula ingresada no corresponde\na ningún cliente, ingresa una nuevamente\n*O ingrese:*\n0-Para regresar al menu principal`;
+            await message.reply(error.trim());
+        }
+    }
+
+    //indicar al cliente que envie el capture
+
+    if (
+        sesion.esperandoOpcion === "reportarPago" &&
+        sesion.esperandoCedula == false
+    ) {
+        
+
+            await message.reply("Envie su comprovante de pago por favor");
+           
+       
+    }
+//====================================================
+});
+
+
+    
+
+
+client.initialize();
+
+// Para ver sesiones activas (puedes usar esto en otro lugar o para debugging)
+setInterval(() => {
+    console.log("Sesiones activas:", Object.keys(sesionesActivas));
+}, 60000); // Cada minuto
